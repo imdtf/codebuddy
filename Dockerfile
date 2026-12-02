@@ -1,17 +1,31 @@
-FROM node:24
+# syntax=docker/dockerfile:1
+FROM node:24-bookworm-slim
 
-# 淘宝 npm 镜像源
-RUN npm config set registry https://registry.npmmirror.com
+ARG CODEBUDDY_VERSION=2.188.0
+ARG PORT=8080
 
-# 安装 CodeBuddy Code CLI
-RUN npm install -g @tencent-ai/codebuddy-code
+ENV NPM_CONFIG_REGISTRY=https://registry.npmmirror.com \
+    NPM_CONFIG_FUND=false \
+    NPM_CONFIG_AUDIT=false \
+    HOME=/home/codebuddy \
+    PORT=${PORT}
 
-# 工作目录（与 compose 挂载保持一致）
+# 交叉构建时按目标架构取二进制，避免整段跑在 QEMU 下
+ARG TARGETARCH
+RUN --mount=type=cache,target=/root/.npm \
+    npm install -g @tencent-ai/codebuddy-code@${CODEBUDDY_VERSION} \
+ && npm cache clean --force
+
+RUN useradd -m -d /home/codebuddy -s /bin/bash codebuddy \
+ && mkdir -p /workspace && chown -R codebuddy:codebuddy /workspace /home/codebuddy
+
 WORKDIR /workspace
+USER codebuddy
+VOLUME ["/home/codebuddy"]
 
-# --serve 默认随机端口，这里固定为 8080 便于映射
-EXPOSE 8080
+EXPOSE ${PORT}
 
-# --serve 默认 auth=password（启动日志会打印随机密码）
-# 如需免密访问，可在下面追加 "--", "none"（仅限可信内网环境）
-CMD ["codebuddy", "--serve", "--host", "0.0.0.0", "--port", "8080"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+process.env.PORT+'/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+
+CMD ["sh", "-c", "exec codebuddy --serve --host 0.0.0.0 --port ${PORT}"]
