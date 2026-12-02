@@ -3,8 +3,8 @@ name: Build Docker Image & Upload to Release
 on:
   push:
     tags:
-      - 'v*'          # 打 v1.0.0 这种 tag 自动触发
-  workflow_dispatch:   # 也可以手动点按钮跑
+      - 'v*'
+  workflow_dispatch:
 
 env:
   IMAGE_NAME: codebuddy
@@ -13,7 +13,11 @@ jobs:
   build:
     strategy:
       matrix:
-        platform: [linux/amd64, linux/arm64]
+        include:
+          - platform: linux/amd64
+            arch: amd64
+          - platform: linux/arm64
+            arch: arm64
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -33,19 +37,19 @@ jobs:
           platforms: ${{ matrix.platform }}
           load: true
           tags: ${{ env.IMAGE_NAME }}:latest
-          outputs: type=docker,dest=/tmp/${{ env.IMAGE_NAME }}-${{ matrix.platform }}.tar
+          outputs: type=docker,dest=/tmp/${{ env.IMAGE_NAME }}-${{ matrix.arch }}.tar
 
       - name: Compress tar
         run: |
           cd /tmp
-          gzip codebuddy-${{ matrix.platform }}.tar
-          ls -lh codebuddy-${{ matrix.platform }}.tar.gz
+          gzip ${{ env.IMAGE_NAME }}-${{ matrix.arch }}.tar
+          ls -lh ${{ env.IMAGE_NAME }}-${{ matrix.arch }}.tar.gz
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: docker-tar-${{ matrix.platform }}
-          path: /tmp/codebuddy-${{ matrix.platform }}.tar.gz
+          name: docker-tar-${{ matrix.arch }}
+          path: /tmp/${{ env.IMAGE_NAME }}-${{ matrix.arch }}.tar.gz
 
   release:
     needs: build
