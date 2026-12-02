@@ -1,87 +1,73 @@
-name: Build and push multi-arch image
+name: Build Docker Image & Upload to Release
 
 on:
   push:
-    branches: [master]
-    tags: ["v*"]
-  pull_request:
-    branches: [master]
-  workflow_dispatch:
+    tags:
+      - 'v*'          # 打 v1.0.0 这种 tag 自动触发
+  workflow_dispatch:   # 也可以手动点按钮跑
 
 env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  IMAGE_NAME: codebuddy
 
 jobs:
   build:
+    strategy:
+      matrix:
+        platform: [linux/amd64, linux/arm64]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
     permissions:
-      contents: read
-      packages: write
-
+      contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
-        with:
-          platforms: arm64
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Login to GHCR
-        if: github.event_name != 'pull_request'
-        uses: docker/login-action@v4
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Extract metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha,format=short
-            type=raw,value=latest,enable={{is_default_branch}}
-
-      - name: Build and push
+      - name: Build and export tar
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: ./Dockerfile
-          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          sbom: true
-          provenance: true
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:latest
+          outputs: type=docker,dest=/tmp/${{ env.IMAGE_NAME }}-${{ matrix.platform }}.tar
 
-      - name: Summary
-        env:
-          TAGS: ${{ steps.meta.outputs.tags }}
-          VERSION: ${{ steps.meta.outputs.version }}
-          EVENT: ${{ github.event_name }}
+      - name: Compress tar
         run: |
-          {
-            echo "### 镜像构建结果"
-            echo ""
-            echo "- 触发事件：\`$EVENT\`"
-            echo "- 是否推送：$( [ "$EVENT" = "pull_request" ] && echo '否（仅校验）' || echo '是' )"
-            echo "- 版本：\`$VERSION\`"
-            echo "- 标签："
-            echo "$TAGS" | sed 's/^/  - `/' | sed 's/$/`/'
-          } >> "$GITHUB_STEP_SUMMARY"
+          cd /tmp
+          gzip codebuddy-${{ matrix.platform }}.tar
+          ls -lh codebuddy-${{ matrix.platform }}.tar.gz
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-tar-${{ matrix.platform }}
+          path: /tmp/codebuddy-${{ matrix.platform }}.tar.gz
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: List files
+        run: ls -lh artifacts/**/*.tar.gz
+
+      - name: Create Release and upload assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            artifacts/**/*.tar.gz
